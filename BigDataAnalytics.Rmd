@@ -1,0 +1,401 @@
+---
+title: "Previsão de Diabetes com Machine Learning em R"
+subtitle: "Especialização em Data Science e Estatística Aplicada (UFG) — Big Data Analytics"
+author: "Ana Flávia Filla Makowich"
+date: "Dezembro de 2026"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    latex_engine: xelatex
+header-includes:
+  - \renewcommand{\contentsname}{Sumário}
+---
+
+```{r configuracao, message=FALSE, warning=FALSE}
+# Carregamento dos pacotes
+library(ggplot2)
+library(caret)
+library(rpart)
+library(rpart.plot)
+library(randomForest)
+
+# Carregamento da base de dados
+url_dados <- "https://raw.githubusercontent.com/plotly/datasets/master/diabetes.csv"
+diabetes <- read.csv(url_dados)
+
+# Inspeção inicial
+dim(diabetes)
+head(diabetes)
+str(diabetes)
+
+```
+
+# Definição do problema
+
+O objetivo deste trabalho é desenvolver e comparar três modelos de aprendizado de máquina para prever a ocorrência de diabetes, utilizando o conjunto de dados Pima Indians Diabetes (768 observações). A variável-alvo é `Outcome` (0 = sem diabetes; 1 = com diabetes). As variáveis explicativas finais são `Pregnancies`, `Glucose`, `BloodPressure`, `SkinThickness`, `BMI`, `DiabetesPedigreeFunction` e `Age`, após a exclusão de `Insulin` por apresentar mais de 30% de valores ausentes. Foram treinados três algoritmos de classificação — Regressão Logística, Árvore de Decisão e Random Forest — avaliados no conjunto de teste por acurácia, precisão, recall, especificidade e F1-score.
+
+# Análise exploratória dos dados (EDA)
+
+```{r valores-ausentes}
+names(diabetes)
+str(diabetes)
+colSums(is.na(diabetes))
+colMeans(is.na(diabetes)) * 100
+```
+
+
+```{r zeros-ausentes}
+diabetes_eda <- diabetes
+variaveis_zero <- c(
+  "Glucose",
+  "BloodPressure",
+  "SkinThickness",
+  "Insulin",
+  "BMI"
+)
+
+colSums(diabetes_eda[variaveis_zero] == 0)
+```
+
+```{r transformar-zeros} 
+diabetes_eda[variaveis_zero] <- lapply(
+  diabetes_eda[variaveis_zero],
+  function(x) replace(x, x == 0, NA)
+)
+colSums(is.na(diabetes_eda))
+
+round(colMeans(is.na(diabetes_eda)) * 100, 2)
+```
+**Interpretação:**
+Após a identificação e substituição dos zeros por valores ausentes nas variáveis selecionadas, observou-se que Insulin apresentou o maior percentual de dados faltantes (48,70%), seguida por SkinThickness (29,56%). As demais variáveis apresentaram percentuais inferiores a 5%, enquanto Pregnancies, DiabetesPedigreeFunction, Age e Outcome não apresentaram valores ausentes.Esses resultados permitem identificar as variáveis que necessitam de tratamento e fundamentam a etapa seguinte de exclusão das colunas com mais de 30% de dados faltantes.
+
+
+```{r exclusao-variaveis}
+percentual_ausentes <- colMeans(is.na(diabetes_eda)) * 100
+
+variaveis_excluir <- names(
+  percentual_ausentes[percentual_ausentes > 30]
+)
+variaveis_excluir
+
+diabetes_limpo <- diabetes_eda[
+  , !(names(diabetes_eda) %in% variaveis_excluir)
+]
+dim(diabetes_limpo)
+names(diabetes_limpo)
+```
+
+```{r estatisticas-descritivas}
+summary(diabetes_limpo)
+
+table(diabetes_limpo$Outcome)
+
+prop.table(table(diabetes_limpo$Outcome)) * 100
+```
+
+
+```{r grafico-outcome}
+ggplot(diabetes_limpo, aes(x = factor(Outcome))) +
+  geom_bar() +
+  labs(
+    title = "Distribuição de casos de diabetes",
+    x = "Outcome (0 = Sem diabetes; 1 = Com diabetes)",
+    y = "Quantidade de pessoas"
+  ) +
+  theme_minimal()
+```
+
+O gráfico demonstra que aproximadamente 500 indivíduos não apresentam diabetes, enquanto 268 indivíduos apresentam a condição. Observa-se, portanto, uma maior frequência de indivíduos pertencentes à classe 0 (sem diabetes).
+
+```{r grafico-glicose}
+ggplot(diabetes_limpo, aes(x = Glucose, fill = factor(Outcome))) +
+  geom_histogram(bins = 30, alpha = 0.7, position = "identity") +
+  labs(
+    title = "Distribuição da glicose por ocorrência de diabetes",
+    x = "Glicose",
+    y = "Frequência",
+    fill = "Outcome"
+  ) +
+  theme_minimal()
+```
+
+A distribuição da glicose por ocorrência de diabetes demonstra que os indivíduos com diabetes tendem a apresentar níveis mais elevados de glicose. Já os indivíduos sem diabetes concentram-se, em geral, em níveis mais baixos. Entretanto, existe uma sobreposição entre os grupos, indicando que a glicose, isoladamente, não é suficiente para classificar todos os indivíduos corretamente.
+
+```{r grafico-idade} +
+  geom_boxplot() +
+  labs(
+    title = "Distribuição da idade por ocorrência de diabetes",
+    x = "Outcome (0 = Sem diabetes; 1 = Com diabetes)",
+    y = "Idade"
+  ) +
+  theme_minimal()
+```
+
+O gráfico demonstra que o grupo de indivíduos com diabetes apresenta uma mediana de idade superior à do grupo sem diabetes. Também é possível observar valores extremos em ambos os grupos. Esses resultados sugerem uma associação entre idade e ocorrência de diabetes nesta amostra, embora não permitam estabelecer uma relação de causalidade.
+
+# Divisão entre treino e teste
+
+A base foi dividida em 70% para treinamento (538 observações) e 30% para teste (230 observações), com `set.seed(42)` para reprodutibilidade e `createDataPartition` para preservar aproximadamente a proporção das classes de `Outcome`.
+
+```{r divisao-treino-teste}
+set.seed(42)
+
+indices_treino <- caret::createDataPartition(
+  diabetes_limpo$Outcome,
+  p = 0.70,
+  list = FALSE
+)
+treino <- diabetes_limpo[indices_treino, ]
+teste <- diabetes_limpo[-indices_treino, ]
+nrow(treino)
+nrow(teste)
+
+prop.table(table(treino$Outcome)) * 100
+prop.table(table(teste$Outcome)) * 100
+```
+# Pré-processamento: imputação e padronização
+
+```{r imputacao-mediana}
+variaveis_preditoras <- setdiff(names(treino), "Outcome")
+
+colSums(is.na(treino))
+
+medianas <- sapply(
+  treino[variaveis_preditoras],
+  median,
+  na.rm = TRUE
+)
+
+for (variavel in variaveis_preditoras) {
+  treino[[variavel]][is.na(treino[[variavel]])] <-
+    medianas[variavel]
+}
+
+for (variavel in variaveis_preditoras) {
+  teste[[variavel]][is.na(teste[[variavel]])] <-
+    medianas[variavel]
+}
+
+colSums(is.na(treino))
+colSums(is.na(teste))
+```
+
+```{r padronizacao}
+medias <- sapply(treino[variaveis_preditoras], mean)
+desvios <- sapply(treino[variaveis_preditoras], sd)
+
+treino_padronizado <- treino
+treino_padronizado[variaveis_preditoras] <-
+  scale(treino[variaveis_preditoras],
+        center = medias,
+        scale = desvios)
+
+teste_padronizado <- teste
+teste_padronizado[variaveis_preditoras] <-
+  scale(teste[variaveis_preditoras],
+        center = medias,
+        scale = desvios)
+
+summary(treino_padronizado)
+summary(teste_padronizado)
+```
+### Interpretação do pré-processamento
+
+Inicialmente, foi realizada a imputação dos valores ausentes utilizando a mediana de cada variável explicativa. Essa estratégia foi escolhida por ser menos sensível a valores extremos quando comparada à média. As medianas foram calculadas exclusivamente no conjunto de treinamento e, posteriormente, aplicadas tanto aos dados de treino quanto aos de teste. Após a imputação, foi realizada a padronização das variáveis explicativas, utilizando a média e o desvio-padrão calculados no conjunto de treinamento. Essa transformação coloca as variáveis em escalas comparáveis, facilitando o treinamento de modelos como a Regressão Logística. Os mesmos parâmetros de padronização foram aplicados ao conjunto de teste, sem recalculá-los, evitando o vazamento de informações (*data leakage*). Ao final do procedimento, não permaneceram valores ausentes nos conjuntos de treinamento e teste.
+
+
+# Modelos de classificação
+
+## Regressão Logística
+
+**Funcionamento e justificativa:**
+
+A Regressão Logística é um algoritmo de classificação que estima a probabilidade de ocorrência de um determinado resultado a partir de variáveis explicativas. Foi escolhida por ser adequada a problemas de classificação binária, como a previsão de diabetes, além de permitir interpretar a influência das variáveis na probabilidade de ocorrência do evento.
+
+```{r modelo-logistico}
+modelo_logistico <- glm(
+  Outcome ~ .,
+  data = treino_padronizado,
+  family = binomial(link = "logit")
+)
+
+summary(modelo_logistico)
+```
+### Interpretação
+
+O modelo de Regressão Logística utilizou de sete variáveis explicativas para estimar a probabilidade de ocorrência de diabetes. Os resultados indicaram que Pregnancies, Glucose, BMI e DiabetesPedigreeFunction apresentaram coeficientes positivos e significância estatística ao nível de 5%. A variável Glucose apresentou o maior coeficiente positivo (1,12644), indicando uma associação positiva importante com a probabilidade estimada de diabetes, mantendo as demais variáveis constantes. Ainda, BloodPressure, SkinThickness e Age não apresentaram significância estatística ao nível de 5% neste modelo. O modelo apresentou AIC de 518,63 e deviance residual de 502,63. Esses indicadores serão considerados na análise estatística, enquanto a capacidade preditiva será avaliada posteriormente com os dados de teste.
+
+
+## Árvore de Decisão
+
+**Funcionamento e justificativa:**
+
+A Árvore de Decisão é um algoritmo de classificação que organiza as observações em uma estrutura de decisões sucessivas, dividindo os dados com base nas variáveis explicativas. Cada divisão busca separar os indivíduos de acordo com suas características, até chegar a uma classificação final.
+
+Esse modelo foi escolhido por sua facilidade de interpretação, pois permite visualizar as regras utilizadas na classificação e identificar quais variáveis contribuem para a previsão de diabetes.
+
+**Parâmetros utilizados:**
+
+Foi utilizado o parâmetro `cp = 0.01`, que controla a complexidade da árvore e ajuda a evitar divisões pouco relevantes, e `minsplit = 20`, que estabelece o número mínimo de observações necessário para que um nó possa ser dividido.
+
+```{r modelo-arvore}
+modelo_arvore <- rpart(
+  factor(Outcome) ~ .,
+  data = treino_padronizado,
+  method = "class",
+  control = rpart.control(
+    cp = 0.01,
+    minsplit = 20
+  )
+)
+print(modelo_arvore)
+rpart.plot(
+  modelo_arvore,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  main = "Árvore de Decisão - Previsão de Diabetes"
+)
+```
+### Interpretação
+Esse modelo utiliza regras sucessivas para separar os indivíduos de acordo com suas características. Cada divisão representa uma decisão baseada em uma variável e cada um dos ramos representam os caminhos possíveis. Os nós finais representam as classificações previstas para cada caso. A glicose e o número de gestações, por exemplo, aparecem entre as regras visíveis no resultado. 
+
+## Random Forest
+
+**Funcionamento e justificativa:**
+
+O Random Forest é um algoritmo de aprendizado de máquina que combina várias árvores de decisão para realizar uma classificação. Cada árvore é construída a partir de amostras e subconjuntos de variáveis selecionados aleatoriamente. A previsão final é determinada pela combinação dos resultados das árvores, o que tende a reduzir a variabilidade e melhorar a capacidade de generalização do modelo.
+
+Esse algoritmo foi escolhido por sua capacidade de identificar relações entre as variáveis, capturar padrões mais complexos e reduzir o risco de sobreajuste em comparação com uma única árvore de decisão.
+
+**Parâmetros utilizados:**
+
+O modelo foi configurado com `ntree = 500`, ou seja, 500 árvores de decisão. Foi utilizado `importance = TRUE` para permitir a análise da importância das variáveis explicativas. O parâmetro `mtry` foi definido como 2, indicando a quantidade de variáveis candidatas consideradas em cada divisão das árvores. 
+
+
+```{r modelo-random-forest}
+set.seed(42)
+
+modelo_rf <- randomForest(
+  factor(Outcome) ~ .,
+  data = treino_padronizado,
+  ntree = 500,
+  mtry = 2,
+  importance = TRUE
+)
+print(modelo_rf)
+
+importance(modelo_rf)
+
+varImpPlot(
+  modelo_rf,
+  main = "Importância das variáveis - Random Forest"
+)
+```
+
+### Interpretação 
+O modelo Random Forest foi desenvolvido utilizando 500 árvores de decisão, permitindo combinar diferentes estruturas de classificação para realizar as previsões. A análise de importância das variáveis demonstrou que Glucose apresentou os maiores valores nos indicadores MeanDecreaseAccuracy (42,99) e MeanDecreaseGini (69,50), destacando-se como a variável mais relevante para o modelo. A variável BMI também apresentou importância expressiva, seguida por Age e DiabetesPedigreeFunction. Por outro lado, BloodPressure apresentou baixa importância no indicador MeanDecreaseAccuracy, sugerindo uma contribuição limitada para a precisão das previsões neste modelo. Os resultados indicam que diferentes características possuem níveis distintos de contribuição para a classificação da ocorrência de diabetes.
+
+# Avaliação e comparação dos modelos
+
+```{r predicoes-e-matrizes}
+prob_logistica <- predict(
+  modelo_logistico,
+  newdata = teste_padronizado,
+  type = "response"
+)
+
+pred_logistica <- ifelse(prob_logistica >= 0.5, 1, 0)
+
+
+pred_arvore <- predict(
+  modelo_arvore,
+  newdata = teste_padronizado,
+  type = "class"
+)
+
+
+pred_rf <- predict(
+  modelo_rf,
+  newdata = teste_padronizado,
+  type = "class"
+)
+
+referencia <- factor(teste$Outcome, levels = c(0, 1))
+
+pred_logistica <- factor(pred_logistica, levels = c(0, 1))
+pred_arvore <- factor(pred_arvore, levels = c(0, 1))
+pred_rf <- factor(pred_rf, levels = c(0, 1))
+
+matriz_logistica <- confusionMatrix(
+  pred_logistica, referencia, positive = "1"
+)
+matriz_arvore <- confusionMatrix(
+  pred_arvore, referencia, positive = "1"
+)
+matriz_rf <- confusionMatrix(
+  pred_rf, referencia, positive = "1"
+)
+matriz_logistica
+matriz_arvore
+matriz_rf
+```
+
+
+
+```{r metricas-comparativas}
+acuracia <- c(
+  matriz_logistica$overall["Accuracy"],
+  matriz_arvore$overall["Accuracy"],
+  matriz_rf$overall["Accuracy"]
+)
+
+precisao <- c(
+  matriz_logistica$byClass["Pos Pred Value"],
+  matriz_arvore$byClass["Pos Pred Value"],
+  matriz_rf$byClass["Pos Pred Value"]
+)
+
+recall <- c(
+  matriz_logistica$byClass["Sensitivity"],
+  matriz_arvore$byClass["Sensitivity"],
+  matriz_rf$byClass["Sensitivity"]
+)
+
+especificidade <- c(
+  matriz_logistica$byClass["Specificity"],
+  matriz_arvore$byClass["Specificity"],
+  matriz_rf$byClass["Specificity"]
+)
+
+f1 <- 2 * (precisao * recall) / (precisao + recall)
+comparacao <- data.frame(
+  Modelo = c(
+    "Regressão Logística",
+    "Árvore de Decisão",
+    "Random Forest"
+  ),
+  Acuracia = acuracia,
+  Precisao = precisao,
+  Recall = recall,
+  Especificidade = especificidade,
+  F1_Score = f1
+)
+
+```
+```{r tabela-comparativa}
+comparacao_final <- comparacao
+
+comparacao_final[, -1] <- round(
+  comparacao_final[, -1], 2
+)
+
+print(comparacao_final)
+```
+## Interpretação da comparação
+
+A avaliação dos modelos demonstrou diferenças no desempenho de classificação. O Random Forest apresentou a maior acurácia (77,83%), precisão (67,65%) e F1-score (64,30%), indicando o melhor equilíbrio geral entre as métricas avaliadas. A Árvore de Decisão apresentou o maior recall (64,00%), identificando uma proporção maior dos indivíduos que realmente possuem diabetes. Esse resultado é relevante porque, em um problema relacionado à saúde, deixar de identificar indivíduos com a condição pode representar um risco. A Regressão Logística apresentou acurácia de 75,22% e recall de 56,00%, ficando abaixo dos outros dois modelos em algumas das principais métricas. De maneira geral, o Random Forest apresentou o melhor desempenho global, enquanto a Árvore de Decisão se destacou na identificação de casos positivos. Portanto, a escolha do modelo mais adequado depende também da importância atribuída à identificação dos indivíduos com diabetes, e não apenas da acurácia.
+
+# Considerações finais
+O presente trabalho teve como objetivo desenvolver e comparar três modelos de classificação para a previsão da ocorrência de diabetes, utilizando a base de dados Pima Indians Diabetes. Os resultados demonstraram que o modelo Random Forest apresentou o melhor desempenho geral, alcançando 77,83% de acurácia e 64,30% de F1-score. Entretanto, a Árvore de Decisão apresentou maior sensibilidade (64,00%), identificando uma proporção superior de indivíduos com diabetes em comparação aos demais modelos. Como limitação, destaca-se o tamanho relativamente reduzido da base de dados, além da presença de valores ausentes que exigiram imputação e da exclusão da variável Insulin devido ao elevado percentual de dados faltantes. Também foi utilizada uma única divisão entre treino e teste, o que pode influenciar os resultados obtidos. Para trabalhos futuros, recomenda-se utilizar validação cruzada, testar diferentes parâmetros dos algoritmos, ampliar a quantidade de dados e avaliar outras estratégias de tratamento dos valores ausentes. Também seria importante realizar uma validação com dados externos para verificar a capacidade de generalização dos modelos. Por fim, ressalta-se que os modelos desenvolvidos possuem finalidade acadêmica e exploratória, não devendo ser utilizados isoladamente para diagnóstico clínico.
