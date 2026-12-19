@@ -122,7 +122,8 @@ ggplot(diabetes_limpo, aes(x = Glucose, fill = factor(Outcome))) +
 
 A distribuição da glicose por ocorrência de diabetes demonstra que os indivíduos com diabetes tendem a apresentar níveis mais elevados de glicose. Já os indivíduos sem diabetes concentram-se, em geral, em níveis mais baixos. Entretanto, existe uma sobreposição entre os grupos, indicando que a glicose, isoladamente, não é suficiente para classificar todos os indivíduos corretamente.
 
-```{r grafico-idade} +
+```{r grafico-idade}
+ggplot(diabetes_limpo, aes(x = factor(Outcome), y = Age)) +
   geom_boxplot() +
   labs(
     title = "Distribuição da idade por ocorrência de diabetes",
